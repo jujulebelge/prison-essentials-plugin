@@ -72,6 +72,7 @@ local killAuraEnabled = false
 local killAuraShooting = false
 local hidetoolsEnabled = false
 local moddedGunsEnabled = false
+local noSpreadGunsEnabled = false
 local useWhitelist = true
 local gunMacroEnabled = false
 local antiTaseEnabled = false
@@ -87,6 +88,7 @@ local useRakNetMode = false
 local useDesync = false
 
 local originalGunAttributes = {}
+local originalNoSpreadGunAttributes = {}
 local cars = {}
 local carParts = {}
 local killAuraWhitelist = {}
@@ -96,9 +98,12 @@ local replicationOffsets = {
 	Vector3.new(0, -6, 0)
 }
 
+local gunTracers = require(ReplicatedStorage.SharedModules.GunTracers)
+
+local simRadius = 2048
 local carFlingSpeed = 1000
 local getToolSpeed = .05
-local kickDelay = 0
+local kickDelay = .05
 local moddedSpeed = 80
 local moddedTorque = 2
 local wheelauraSpeed = 10
@@ -209,6 +214,8 @@ local function fetchTools(toolNames, speaker)
     if not humanoidRootPart or not humanoid then return end
 
     local givers = workspace.Prison_ITEMS:GetChildren()
+	local workspaceChildren = workspace:GetChildren()
+
     local giversToInteract = {}
 
     for _, rawName in toolNames do
@@ -837,6 +844,7 @@ pcall(function()
 end)
 
 sethiddenproperty(localPlayer, "MaximumSimulationRadius", math.huge)
+local veryOldHumanoid = localPlayer.Character or localPlayer.CharacterAdded:Wait() and localPlayer.Character:FindFirstChildOfClass("Humanoid")
 
 task.spawn(function()
 	while task.wait(1) do
@@ -845,6 +853,7 @@ task.spawn(function()
 				setfflag(flag, value)
 			end)
 		end
+		sethiddenproperty(localPlayer, "SimulationRadius", simRadius)
 	end
 end)
 
@@ -869,6 +878,7 @@ RunService.Heartbeat:Connect(function(dt)
 		end
 		if not v.Using then
 			vehicleSeat.CFrame = farCFrame
+			vehicleSeat.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
 			sethiddenproperty(vehicleSeat, "NetworkIsSleeping", false)
 		end
 	end
@@ -953,9 +963,9 @@ local Plugin = {
 					--	)
 					--else
 						targetPosition = Vector3.new(
-							math.clamp(targetHrp.Position.X, -100000, 100000),
-							math.clamp(targetHrp.Position.Y, -100000, 100000),
-							math.clamp(targetHrp.Position.Z, -100000, 100000)
+							math.clamp(targetHrp.Position.X, -5000, 5000),
+							math.clamp(targetHrp.Position.Y, -5000, 5000),
+							math.clamp(targetHrp.Position.Z, -5000, 5000)
 						)
 					--end
 					
@@ -977,11 +987,6 @@ local Plugin = {
 				--execCmd("view " .. targetName)
 
 				while target.Parent == Players and flinging and car.Parent ~= nil do
-					if carSeat.Occupant then
-						flinging = false
-						execCmd("kick " .. carSeat.Occupant.Parent.Name)
-						break
-					end
 					RunService.PostSimulation:Wait()
 					switchIndex = (switchIndex + 1) % switchModulo
 					updatePosition()
@@ -1009,7 +1014,7 @@ local Plugin = {
 							carSeat.CFrame = farCFrame
 						end
 					end
-					carSeat.AssemblyLinearVelocity = Vector3.yAxis * 1e3
+					--carSeat.AssemblyLinearVelocity = Vector3.yAxis * 1e3
 					carSeat.AssemblyAngularVelocity = Vector3.yAxis * 1e4
 				end
 
@@ -1163,6 +1168,45 @@ local Plugin = {
 			end,
 		},
 
+		["nospread"] = {
+			["ListName"] = "nospread",
+			["Description"] = "Removes spread from your guns",
+			["Aliases"] = {"opguns"},
+			["Function"] = function(args, speaker)
+				noSpreadGunsEnabled = true
+				local char = speaker.Character
+				local con = nil
+				local modGunsCon = nil
+				con = speaker.CharacterAdded:Connect(function(a0)
+					char = a0
+				end)
+
+				local function modGuns()
+					if not char then return end
+					for _, tool in ipairs(char:GetChildren()) do
+						if tool:IsA("Tool") and tool:GetAttribute("ToolType") == "Gun" then
+							if not originalNoSpreadGunAttributes[tool] then
+								originalNoSpreadGunAttributes[tool] = {
+									["SpreadRadius"] = tool:GetAttribute("SpreadRadius"),
+								}
+							end
+
+							tool:SetAttribute("SpreadRadius", 0)
+						end
+					end
+				end
+
+				modGunsCon = RunService.Heartbeat:Connect(function()
+					if not noSpreadGunsEnabled then
+						modGunsCon:Disconnect()
+						con:Disconnect()
+						return
+					end
+					modGuns()
+				end)
+			end,
+		},
+
 		["unmodguns"] = {
 			["ListName"] = "unmodguns",
 			["Description"] = "Unmods your guns",
@@ -1177,6 +1221,23 @@ local Plugin = {
 					end
 				end
 				table.clear(originalGunAttributes)
+			end,
+		},
+
+		["unnospread"] = {
+			["ListName"] = "unnospread",
+			["Description"] = "Unmods your guns",
+			["Aliases"] = {"rmguns"},
+			["Function"] = function(args, speaker)
+				noSpreadGunsEnabled = false
+				for tool, attributes in pairs(originalNoSpreadGunAttributes) do
+					if tool and tool.Parent then
+						for attrName, attrValue in pairs(attributes) do
+							tool:SetAttribute(attrName, attrValue)
+						end
+					end
+				end
+				table.clear(originalNoSpreadGunAttributes)
 			end,
 		},
 
@@ -1207,7 +1268,7 @@ local Plugin = {
 				local flinging = true
 				local killing = false
 
-				if total <= 0 then print("not enough occupants") freeCar(car) return end
+				if total <= 0 then freeCar(car) return end
 
 				local wheelOffsets = {}
 				
@@ -1301,10 +1362,24 @@ local Plugin = {
 					raycastParams.FilterDescendantsInstances = {character}
 				end))
 				
-				local function shoot(shots, origin, target, instance)
+				local function shoot(gun, origin, target, instance)
 					local shotsTable = {}
-					for i = 1, shots do
+					for i = 1, gun:GetAttribute("ProjectileCount") or 1 do
 						table.insert(shotsTable, {origin, target, instance})
+					end
+					local sound = gun.Handle:FindFirstChild("ShootSound")
+					if sound then
+						local soundClone = sound:Clone()
+						soundClone.Parent = gun.Handle
+						soundClone:Play()
+						Debris:AddItem(soundClone, soundClone.TimeLength + 0.1)
+					end
+					if gun:GetAttribute("Behavior") == "Taser" then
+						gunTracers.createTaser(gun.Muzzle.Position, target)
+					elseif gun:GetAttribute("Behavior") == "Sniper" then
+						gunTracers.createSniper(gun.Muzzle.Position, target)
+					else
+						gunTracers.createBullet(gun.Muzzle.Position, target)
 					end
 					if #shotsTable == 0 then return end
 					ReplicatedStorage:WaitForChild("GunRemotes"):WaitForChild("ShootEvent"):FireServer(shotsTable)
@@ -1413,7 +1488,7 @@ local Plugin = {
 					killAuraShooting = true
 					if not gun or not gun.Parent then return end
 					for i = 1, 1 + math.ceil((gun:GetAttribute("CurrentAmmo") or 0) * .25) do
-						shoot((gun:GetAttribute("ProjectileCount") or 1), closestOriginPos, closestPos, closestOtherCharacter.HumanoidRootPart)
+						shoot(gun, closestOriginPos, closestPos, closestOtherCharacter.HumanoidRootPart)
 					end
 					if gun:GetAttribute("CurrentAmmo") < (gun:GetAttribute("MaxAmmo") or 0) * 0.1 then
 						task.spawn(function()
@@ -2203,9 +2278,10 @@ local Plugin = {
 				if not targetChar then notify("Prison Essentials:", "Target has no character") return end
 				local targetHumanoid = targetChar:FindFirstChild("Humanoid")
 				if not targetHumanoid and targetHumanoid.Health > 0 and not targetHumanoid.SeatPart then notify("Prison Essentials:", "Target has no humanoid, isn't sitting or is dead") return end
-				local isCar = targetHumanoid.SeatPart.Name == "VehicleSeat" and targetHumanoid.SeatPart.Parent.Name == "Body"
+				local isCar = targetHumanoid.SeatPart and (targetHumanoid.SeatPart.Name == "VehicleSeat" and targetHumanoid.SeatPart.Parent.Name == "Body")
 				if not isCar then return end
 				local car = targetHumanoid.SeatPart.Parent.Parent
+				if not car then notify("Prison Essentials:", "Could not locate the target's car.") return end
 				carKick(car)
 				--replicatesignal(localPlayer.Kill)
 				--ReplicatedStorage.Remotes.RequestTeamChange:InvokeServer(game.Teams.Neutral, 1)
@@ -2223,20 +2299,46 @@ local Plugin = {
 				local humanoid = character:FindFirstChild("Humanoid")
 				if not humanoid then notify("Prison Essentials:", "Humanoid is missing. Try resetting.") return end
 
-				local carSeat = humanoid.SeatPart
-				local isDriving = carSeat and carSeat:IsA("VehicleSeat")
-				if not isDriving then notify("Prison Essentials:", "You must be in the driver's seat to store a vehicle.") return end
-				local car = carSeat.Parent.Parent
+				local function getClosestCar()
+					local closestCar = nil
+					local closestDistance = math.huge
 
-				local oldCFrame = carSeat.CFrame
-				while humanoid.Health > 0 and character.Parent and car.Parent and humanoid.SeatPart do
-					RunService.PostSimulation:Wait()
-					carSeat.CFrame = oldCFrame + Vector3.new(0, 200, 0)
+					for _, car in ipairs(workspace.CarContainer:GetChildren()) do
+						if car:IsA("Model") and car:FindFirstChild("Body") and car.Body:FindFirstChild("VehicleSeat") then
+							local vehicleSeat = car.Body.VehicleSeat
+							--if vehicleSeat.Occupant and vehicleSeat.Occupant.Parent == character then
+							--	return car
+							--end
+							if vehicleSeat.Occupant then continue end
+
+							local distance = (vehicleSeat.Position - character.PrimaryPart.Position).Magnitude
+							if distance < closestDistance then
+								closestDistance = distance
+								closestCar = car
+							end
+						end
+					end
+
+					return closestCar
 				end
 
-				for i, v in car.Wheels:GetChildren() do
-					v.CFrame = farCFrame
+
+				local car = getClosestCar()
+				if not car then notify("Prison Essentials:", "Could not find a car you are currently near.") return end
+				replicatesignal(car.Body.VehicleSeat.RemoteCreateSeatWeld, humanoid)
+				task.wait(.1)
+				replicatesignal(localPlayer.Kill)
+				task.wait(3.1)
+				replicatesignal(car.Body.VehicleSeat.RemoteCreateSeatWeld, humanoid)
+
+				local wheels = car:FindFirstChild("Wheels")
+				if wheels then
+					for i, v in car.Wheels:GetChildren() do
+						v.CFrame = farCFrame --CFrame.new(0, -1e4, 0)
+					end
 				end
+
+				task.wait(0.5)
 
 				table.insert(storedCars, {car = car, Using = false})
 
@@ -2247,15 +2349,6 @@ local Plugin = {
 						v.CanTouch = false
 					end
 				end
-
-				local cons = {}
-
-				table.insert(cons, car.Destroying:Connect(function()
-					for _, connection in ipairs(cons) do
-						connection:Disconnect()
-					end
-					--table.remove(storedCars, table.find(storedCars, function(v) return v.car == car end))
-				end))
 			end,
 		},
 
@@ -2759,6 +2852,8 @@ local Plugin = {
 					RunService.Heartbeat:Wait()
 					--if not car or not car.Parent then break end
 
+					execCmd("setsimradius 2048")
+
 					for _, car in cars do
 						local carSeat = car.Body:WaitForChild("VehicleSeat")
 						local wheels = car:WaitForChild("Wheels")
@@ -2785,6 +2880,7 @@ local Plugin = {
 						--carSeat.AssemblyLinearVelocity = dir * 100000
 						--sethiddenproperty(carSeat, "NetworkIsSleeping", false)
 						if car.Parent --[[and not isNetworkOwner(carSeat)]] then
+							replicatesignal(localPlayer.Kill)
 							task.delay(localPlayer:GetNetworkPing() + kickDelay, carKick, car)
 							doing = false
 							break
@@ -2806,6 +2902,7 @@ local Plugin = {
 			["Function"] = function(args, speaker)
 				local newRadius = tonumber(args[1])
 				if newRadius then
+					simRadius = newRadius
 					sethiddenproperty(localPlayer, "SimulationRadius", newRadius)
 					notify("Prison Essentials:", "Simulation radius set to " .. newRadius)
 				end
@@ -2869,7 +2966,10 @@ local Plugin = {
 				if not targetName then notify("Prison Essentials:", "Could not find a player matching that name.") return end
 				local target = Players:FindFirstChild(targetName)
 
+				local i = 0
+
 				while playerAttachEnabled do
+					i += 1
 					RunService.Heartbeat:Wait()
 					if not target or not target.Character then continue end
 					local targetHrp = target.Character:FindFirstChild("HumanoidRootPart")
@@ -2878,7 +2978,11 @@ local Plugin = {
 					if not character then continue end
 					local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
 					if not humanoidRootPart then continue end
-					setPhysicsRootRef(humanoidRootPart, targetHrp)
+					if i % 2 == 0 then
+						setPhysicsRootRef(humanoidRootPart, targetHrp)
+					else
+						setPhysicsRootRef(humanoidRootPart, nil)
+					end
 				end
 			end,
 		},
