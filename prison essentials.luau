@@ -65,7 +65,7 @@ local wheelFlingTargets = {
 	[4] = "Torso",
 }
 
-local storedCars = {}
+storedCars = {}
 
 local modcarEnabled = false
 local killAuraEnabled = false
@@ -844,7 +844,6 @@ pcall(function()
 end)
 
 sethiddenproperty(localPlayer, "MaximumSimulationRadius", math.huge)
-local veryOldHumanoid = localPlayer.Character or localPlayer.CharacterAdded:Wait() and localPlayer.Character:FindFirstChildOfClass("Humanoid")
 
 task.spawn(function()
 	while task.wait(1) do
@@ -870,8 +869,8 @@ RunService.Heartbeat:Connect(function(dt)
 	end
 	for i, v in storedCars do
 		local car = v.car
-		local body = car and car:FindFirstChild("Body")
-		local vehicleSeat = body and body:FindFirstChild("VehicleSeat")
+		local body = car and car:WaitForChild("Body", 1)
+		local vehicleSeat = body and body:WaitForChild("VehicleSeat", 1)
 		if not car or not car.Parent or not body or not vehicleSeat or not isNetworkOwner(vehicleSeat) then
 			table.remove(storedCars, i)
 			return
@@ -2324,6 +2323,7 @@ local Plugin = {
 
 
 				local car = getClosestCar()
+				print(car)
 				if not car then notify("Prison Essentials:", "Could not find a car you are currently near.") return end
 				replicatesignal(car.Body.VehicleSeat.RemoteCreateSeatWeld, humanoid)
 				task.wait(.1)
@@ -2331,14 +2331,14 @@ local Plugin = {
 				task.wait(3.1)
 				replicatesignal(car.Body.VehicleSeat.RemoteCreateSeatWeld, humanoid)
 
+				task.wait(0.5)
+
 				local wheels = car:FindFirstChild("Wheels")
 				if wheels then
 					for i, v in car.Wheels:GetChildren() do
 						v.CFrame = farCFrame --CFrame.new(0, -1e4, 0)
 					end
 				end
-
-				task.wait(0.5)
 
 				table.insert(storedCars, {car = car, Using = false})
 
