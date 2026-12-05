@@ -65,6 +65,11 @@ local wheelFlingTargets = {
 	[4] = "Torso",
 }
 
+local customToolEntries = {
+	"Crude Knife",
+	"Hammer",
+}
+
 storedCars = {}
 
 local modcarEnabled = false
@@ -86,6 +91,7 @@ local fakeDesyncEnabled = false
 local playerAttachEnabled = false
 local useRakNetMode = false
 local useDesync = false
+local punchAuraEnabled = false
 
 local originalGunAttributes = {}
 local originalNoSpreadGunAttributes = {}
@@ -216,6 +222,12 @@ local function fetchTools(toolNames, speaker)
     local givers = workspace.Prison_ITEMS:GetChildren()
 	local workspaceChildren = workspace:GetChildren()
 
+	for _, v in workspaceChildren do
+		if table.find(customToolEntries, v.Name) then
+			table.insert(givers, v)
+		end
+	end
+
     local giversToInteract = {}
 
     for _, rawName in toolNames do
@@ -229,6 +241,8 @@ local function fetchTools(toolNames, speaker)
                         table.insert(candidates, item)
                     end
                 end
+            elseif folder:IsA("BasePart") or (folder:IsA("Model") and folder.Name:lower():gsub("[%s%-_]", ""):find(toolName)) then
+                table.insert(candidates, folder)
             end
         end
 
@@ -300,7 +314,11 @@ local function fetchTools(toolNames, speaker)
             
             if itemPart then
                 task.spawn(function()
-                    ReplicatedStorage.Remotes.InteractWithItem:InvokeServer(itemPart)
+					if giver.Parent == workspace then
+						ReplicatedStorage.Remotes.GiverPressed:FireServer(giver)
+					else
+                    	ReplicatedStorage.Remotes.InteractWithItem:InvokeServer(itemPart)
+					end
                 end)
             end
             humanoid:ChangeState(Enum.HumanoidStateType.Running)
@@ -1332,6 +1350,8 @@ local Plugin = {
 			["Description"] = "Kill aura",
 			["Aliases"] = {"enablekillaura"},
 			["Function"] = function(args, speaker)
+				notify("Prison Essentials:", "Kill Aura enabled")
+
 				local newRadius1 = args[1]
 				if newRadius1 then
 					firstRadius = newRadius1
@@ -1438,7 +1458,7 @@ local Plugin = {
 							end
 						end
 
-                        local visiblePos, originPos = getClosestVisibleSpotDualSurface(character.HumanoidRootPart, otherHrp, false)
+                        local visiblePos, originPos = getClosestVisibleSpotDualSurface(character.HumanoidRootPart, otherHrp)
 
 						local range = ((gun and gun:IsA("Tool")) and (gun:GetAttribute("Range") or 0))
                         local distance = ((charPos - otherCharacter:GetPivot().Position).Magnitude or math.huge)
@@ -1552,6 +1572,7 @@ local Plugin = {
 			["Description"] = "Disables killaura",
 			["Aliases"] = {"unkillaura"},
 			["Function"] = function(args, speaker)
+				notify("Prison Essentials:", "Kill Aura disabled")
 				killAuraEnabled = false
 			end,
 		},
@@ -2839,8 +2860,8 @@ local Plugin = {
 					end
 				end
 
-				local switchIndex = 0
-				local doing = true
+				--local switchIndex = 0
+				--local doing = true
 
 				--while targetChar.Parent and doing do
 					--RunService.PostSimulation:Wait()
@@ -2852,7 +2873,12 @@ local Plugin = {
 					RunService.Heartbeat:Wait()
 					--if not car or not car.Parent then break end
 
-					execCmd("setsimradius 2048")
+					if simRadius == 0 then
+						execCmd("setsimradius 2048")
+						task.wait(.25)
+					end
+
+					replicatesignal(localPlayer.Kill)
 
 					for _, car in cars do
 						local carSeat = car.Body:WaitForChild("VehicleSeat")
@@ -2880,9 +2906,8 @@ local Plugin = {
 						--carSeat.AssemblyLinearVelocity = dir * 100000
 						--sethiddenproperty(carSeat, "NetworkIsSleeping", false)
 						if car.Parent --[[and not isNetworkOwner(carSeat)]] then
-							replicatesignal(localPlayer.Kill)
 							task.delay(localPlayer:GetNetworkPing() + kickDelay, carKick, car)
-							doing = false
+							--doing = false
 							break
 						end
 						--sethiddenproperty(carSeat, "NetworkOwnershipRule", Enum.NetworkOwnership.OnContact)
@@ -3049,6 +3074,78 @@ local Plugin = {
 					rakNetFunctions.setSpoofPosition(false)
 					notify("Prison Essentials:", "Spoofing disabled.")
 				end
+			end,
+		},
+
+		["punchaura"] = {
+			["ListName"] = "punchaura",
+			["Description"] = "Punches nearby players",
+			["Aliases"] = {"pa"},
+			["Function"] = function(args, speaker)
+				notify("Prison Essentials:", "Punch aura enabled.")
+				punchAuraEnabled = false
+
+				task.wait()
+
+				punchAuraEnabled = true
+
+				while punchAuraEnabled do
+					RunService.Heartbeat:Wait()
+					local character = speaker.Character
+					if not character then continue end
+					local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
+					if not humanoidRootPart then continue end
+					local melee = character:FindFirstChild("Crude Knife") or character:FindFirstChild("Hammer")
+
+					for _, player in Players:GetPlayers() do
+						if player == speaker then continue end
+						if useWhitelist then
+							if not killAuraWhitelist[player.UserId] then continue end
+						else
+							if killAuraWhitelist[player.UserId] then continue end
+						end
+						local myTeam = speaker.Team.Name
+						local theirTeam = player.Team.Name
+
+						if myTeam == "Guards" and theirTeam == "Guards" then continue end
+
+						local differentTeam = myTeam ~= theirTeam
+
+						local targetChar = player.Character
+						if not targetChar then continue end
+						
+						if myTeam == "Guards" and theirTeam == "Inmates" then
+                            if not targetChar:GetAttribute("Hostile") then continue end
+						end
+
+						if targetChar:FindFirstChild("Humanoid") and targetChar.Humanoid.Health <= 0 then continue end
+						if targetChar:FindFirstChild("ForceField") then continue end
+						local targetHrp = targetChar:FindFirstChild("HumanoidRootPart")
+						if not targetHrp then continue end
+
+						local distance = (humanoidRootPart.Position - targetHrp.Position).Magnitude
+						if distance <= 15 then
+							ReplicatedStorage.meleeEvent:FireServer(player, 1, 1)
+							if differentTeam and melee then
+								local soundValue = nil
+								if melee.Name == "Hammer" then
+									soundValue = math.random(1, 2)
+								end
+								ReplicatedStorage.meleeEvent:FireServer(player, soundValue, 1)
+							end
+						end
+					end
+				end
+			end,
+		},
+
+		["disablepunchaura"] = {
+			["ListName"] = "disablepunchaura",
+			["Description"] = "Disables punch aura",
+			["Aliases"] = {"unpa"},
+			["Function"] = function(args, speaker)
+				punchAuraEnabled = false
+				notify("Prison Essentials:", "Punch aura disabled.")
 			end,
 		},
 	},
