@@ -4,8 +4,8 @@
 -- put alot of work and hate into this
 -- some parts are obviously ai and some others are obviously human
 
-if game.PlaceId ~= 155615604 and game.PlaceId ~= 135564683255158 and getgenv().devMode ~= true then
-	notify("Prison Essentials:", "This game is not supported.")
+if game.PlaceId ~= 155615604 and game.PlaceId ~= 135564683255158 and _env.devMode ~= true then
+	notify("Prison Essentials", "This game is not supported (PlaceId: " .. tostring(game.PlaceId) .. ").")
 	return
 end
 
@@ -92,6 +92,17 @@ local playerAttachEnabled = false
 local useRakNetMode = false
 local useDesync = false
 local punchAuraEnabled = false
+local antiCarFlingEnabled = false
+local carFlingActive = false
+local kidnapFlingActive = false
+
+local antiCarFlingConn = nil
+local corpseDeleteCharConn = nil
+local bruteForceConns = {}
+local replicationOffsetCharConn = nil
+local autoStealConn = nil
+local fakeDesyncCharConn = nil
+local selectedTargetName = nil
 
 local originalGunAttributes = {}
 local originalNoSpreadGunAttributes = {}
@@ -104,7 +115,14 @@ local replicationOffsets = {
 	Vector3.new(0, -6, 0)
 }
 
-local gunTracers = require(ReplicatedStorage.SharedModules.GunTracers)
+local gunTracers = nil
+pcall(function()
+	local sharedModules = ReplicatedStorage:FindFirstChild("SharedModules")
+	local tracersMod = sharedModules and sharedModules:FindFirstChild("GunTracers")
+	if tracersMod then
+		gunTracers = require(tracersMod)
+	end
+end)
 
 local simRadius = 2048
 local carFlingSpeed = 1000
@@ -480,6 +498,10 @@ do
 
 	-- 1. One-shot airborne calibration (auto-jumps if grounded, disconnects immediately -> 100% FPS)
 	local function captureSpot(timeout)
+		if not RakNet or not RakNet.OnPacketSend then
+			notify("Prison Essentials", "RakNet API is not available in this executor.")
+			return false
+		end
 		local maxWait = timeout or 5
 		local captured = false
 
@@ -525,7 +547,7 @@ do
 	end
 
 	local function sendRawTemplate50(template50, msShift, tickShift)
-		if not RakNet.is_enabled or not template50 then
+		if not RakNet or not RakNet.is_enabled or not template50 then
 			return false
 		end
 
@@ -778,8 +800,14 @@ local function keepVectorOutsideRegion(worldPos, regionCFrame, regionSize)
     return regionCFrame:PointToWorldSpace(localPos)
 end
 
-local function updateAntiTase()
-	local connections = getconnections(ReplicatedStorage:WaitForChild("GunRemotes"):WaitForChild("PlayerTased").OnClientEvent)
+	local function updateAntiTase()
+	local gunRemotes = ReplicatedStorage:FindFirstChild("GunRemotes")
+	local playerTased = gunRemotes and gunRemotes:FindFirstChild("PlayerTased")
+	if not playerTased or not getconnections then
+		notify("Prison Essentials", "Anti-Tase unavailable (missing GunRemotes.PlayerTased or getconnections).")
+		return
+	end
+	local connections = getconnections(playerTased.OnClientEvent)
 
 	if antiTaseEnabled then
 		for i, con in ipairs(connections) do
@@ -846,7 +874,11 @@ local function carKick(car)
 	local character = localPlayer.Character
 	local humanoid = character and character:FindFirstChild("Humanoid")
 	if not humanoid then return end
+	--if isNetworkOwner(car.Body.VehicleSeat) then
+	--	return
+	--end
 	local seat = car.RWD
+	local lastSimradius = simRadius
 	replicatesignal(seat.RemoteCreateSeatWeld, humanoid)
 	local animation = Instance.new("Animation")
    	animation.AnimationId = "rbxassetid://148840371"
@@ -913,7 +945,7 @@ Players.PlayerAdded:Connect(function(player)
 	end)
 end)
 
-local Plugin = {
+Plugin = {
 	["PluginName"] = "Prison Essentials",
 	["PluginDescription"] = "Advanced utility suite for Prison Life",
 	["Commands"] = {
@@ -1000,10 +1032,12 @@ local Plugin = {
 				--carSeat:Sit(humanoid)
 
 				flinging = true
+				carFlingActive = true
 				local updateCFrame = true
+				toast("Car Fling", "Targeting " .. target.Name)
 				--execCmd("view " .. targetName)
 
-				while target.Parent == Players and flinging and car.Parent ~= nil do
+				while target.Parent == Players and flinging and carFlingActive and car.Parent ~= nil do
 					RunService.PostSimulation:Wait()
 					switchIndex = (switchIndex + 1) % switchModulo
 					updatePosition()
@@ -1035,7 +1069,9 @@ local Plugin = {
 					carSeat.AssemblyAngularVelocity = Vector3.yAxis * 1e4
 				end
 
+				carFlingActive = false
 				freeCar(car)
+				toast("Car Fling", "Stopped")
 			end,
 		},
 
@@ -1393,12 +1429,14 @@ local Plugin = {
 						soundClone:Play()
 						Debris:AddItem(soundClone, soundClone.TimeLength + 0.1)
 					end
-					if gun:GetAttribute("Behavior") == "Taser" then
-						gunTracers.createTaser(gun.Muzzle.Position, target)
-					elseif gun:GetAttribute("Behavior") == "Sniper" then
-						gunTracers.createSniper(gun.Muzzle.Position, target)
-					else
-						gunTracers.createBullet(gun.Muzzle.Position, target)
+					if gunTracers then
+						if gun:GetAttribute("Behavior") == "Taser" then
+							gunTracers.createTaser(gun.Muzzle.Position, target)
+						elseif gun:GetAttribute("Behavior") == "Sniper" then
+							gunTracers.createSniper(gun.Muzzle.Position, target)
+						else
+							gunTracers.createBullet(gun.Muzzle.Position, target)
+						end
 					end
 					if #shotsTable == 0 then return end
 					ReplicatedStorage:WaitForChild("GunRemotes"):WaitForChild("ShootEvent"):FireServer(shotsTable)
@@ -1528,9 +1566,9 @@ local Plugin = {
 			["Function"] = function(args, speaker)
 				useWhitelist = not useWhitelist
 				if useWhitelist then
-					notify("Prison Essentials:", "Killaura is now in BLACKLIST mode.")
+					notify("Prison Essentials:", "Kill Aura is now in TARGET-ONLY (whitelist) mode — only listed players are targeted.")
 				else
-					notify("Prison Essentials:", "Killaura is now in WHITELIST mode.")
+					notify("Prison Essentials:", "Kill Aura is now in IGNORE-LISTED (blacklist) mode — listed players are spared.")
 				end
 			end,
 		},
@@ -1619,8 +1657,10 @@ local Plugin = {
 				local offsetIndex = 1
 				local switchIndex = 0
 				activeKidnapFlingCar = car
+				kidnapFlingActive = true
+				toast("Kidnap Fling", "Targeting " .. target.Name)
 
-				while targetChar.Parent and car.Parent do
+				while targetChar.Parent and car.Parent and kidnapFlingActive do
 					RunService.PostSimulation:Wait()
 					updateWheels()
 					if targetHumanoid.SeatPart and targetHumanoid.SeatPart:IsDescendantOf(car) then execCmd("passengerfling") break end
@@ -1639,6 +1679,11 @@ local Plugin = {
 						setPhysicsRootRef(carSeat, nil)
 						carSeat.CFrame = farCFrame
 					end
+				end
+				if not kidnapFlingActive then
+					activeKidnapFlingCar = nil
+					freeCar(car)
+					toast("Kidnap Fling", "Stopped")
 				end
 			end,
 		},
@@ -1991,7 +2036,11 @@ local Plugin = {
 			["Aliases"] = {"disablecarfling"},
 			["Function"] = function(args, speaker)
 				antiCarFlingEnabled = true
-				local carContainer = workspace:WaitForChild("CarContainer")
+				local carContainer = workspace:FindFirstChild("CarContainer")
+				if not carContainer then
+					notify("Prison Essentials", "CarContainer not found in workspace.")
+					return
+				end
 
 				local function processCar(car)
 					if not antiCarFlingEnabled then return end
@@ -2002,14 +2051,14 @@ local Plugin = {
 					task.wait(.1)
 					if not antiCarFlingEnabled then return end
 
-					local carParts = {}
+					if not table.find(cars, car) then
+						table.insert(cars, car)
+					end
 					
 					for _, v in ipairs(body:GetDescendants()) do
-						if v:IsA("BasePart") then
-							if v.CanCollide then
-								carParts[v] = true
-								v.CanCollide = false
-							end
+						if v:IsA("BasePart") and v.CanCollide then
+							carParts[v] = true
+							v.CanCollide = false
 						end
 					end
 				end
@@ -2018,9 +2067,13 @@ local Plugin = {
 					task.spawn(processCar, car)
 				end
 
-				carContainer.ChildAdded:Connect(function(car)
+				if antiCarFlingConn then
+					antiCarFlingConn:Disconnect()
+				end
+				antiCarFlingConn = carContainer.ChildAdded:Connect(function(car)
 					task.spawn(processCar, car)
 				end)
+				toast("Anti Car Fling", "Enabled")
 			end,
 		},
 
@@ -2030,17 +2083,18 @@ local Plugin = {
 			["Aliases"] = {"unanticarfling"},
 			["Function"] = function(args, speaker)
 				antiCarFlingEnabled = false
-				for i, car in ipairs(cars) do
-					if car.Parent then
-						for ii, v in ipairs(car.Body:GetDescendants()) do
-							if v:IsA("BasePart") then
-								v.CanCollide = true
-							end
-						end
+				if antiCarFlingConn then
+					antiCarFlingConn:Disconnect()
+					antiCarFlingConn = nil
+				end
+				for part in pairs(carParts) do
+					if part and part.Parent then
+						part.CanCollide = true
 					end
 				end
 				table.clear(cars)
 				table.clear(carParts)
+				toast("Anti Car Fling", "Disabled")
 			end,
 		},
 
@@ -2297,12 +2351,13 @@ local Plugin = {
 				local targetChar = target.Character
 				if not targetChar then notify("Prison Essentials:", "Target has no character") return end
 				local targetHumanoid = targetChar:FindFirstChild("Humanoid")
-				if not targetHumanoid and targetHumanoid.Health > 0 and not targetHumanoid.SeatPart then notify("Prison Essentials:", "Target has no humanoid, isn't sitting or is dead") return end
+				if not targetHumanoid or targetHumanoid.Health <= 0 or not targetHumanoid.SeatPart then notify("Prison Essentials:", "Target has no humanoid, isn't sitting, or is dead.") return end
 				local isCar = targetHumanoid.SeatPart and (targetHumanoid.SeatPart.Name == "VehicleSeat" and targetHumanoid.SeatPart.Parent.Name == "Body")
-				if not isCar then return end
+				if not isCar then notify("Prison Essentials:", "Target is not in a car driver's seat.") return end
 				local car = targetHumanoid.SeatPart.Parent.Parent
 				if not car then notify("Prison Essentials:", "Could not locate the target's car.") return end
 				carKick(car)
+				toast("Car Kick", "Attempted kick on " .. target.Name)
 				--replicatesignal(localPlayer.Kill)
 				--ReplicatedStorage.Remotes.RequestTeamChange:InvokeServer(game.Teams.Neutral, 1)
 			end,
@@ -2344,7 +2399,6 @@ local Plugin = {
 
 
 				local car = getClosestCar()
-				print(car)
 				if not car then notify("Prison Essentials:", "Could not find a car you are currently near.") return end
 				replicatesignal(car.Body.VehicleSeat.RemoteCreateSeatWeld, humanoid)
 				task.wait(.1)
@@ -2370,6 +2424,7 @@ local Plugin = {
 						v.CanTouch = false
 					end
 				end
+				toast("Store Car", "Car stored (" .. tostring(#storedCars) .. " total)")
 			end,
 		},
 
@@ -2412,20 +2467,28 @@ local Plugin = {
 				local humanoidRootPart = character:WaitForChild("HumanoidRootPart")
 				humanoid.RequiresNeck = false
 				local oldVel = Vector3.zero
-				speaker.CharacterAdded:Connect(function(char)
+				if corpseDeleteCharConn then
+					corpseDeleteCharConn:Disconnect()
+				end
+				corpseDeleteCharConn = speaker.CharacterAdded:Connect(function(char)
 					character = char
 					humanoid = character:WaitForChild("Humanoid")
 					humanoidRootPart = character:WaitForChild("HumanoidRootPart")
 					humanoid.RequiresNeck = false
 				end)
 				corpseDeleteEnabled = true
+				toast("Corpse Delete", "Enabled")
 				while corpseDeleteEnabled do
 					RunService.Heartbeat:Wait()
+					if not corpseDeleteEnabled then break end
+					if not humanoid or not humanoidRootPart or not humanoidRootPart.Parent then continue end
 					if (humanoid.SeatPart and humanoid.SeatPart:IsA("VehicleSeat")) then continue end
 					oldVel = humanoidRootPart.AssemblyLinearVelocity
 					humanoidRootPart.AssemblyLinearVelocity = Vector3.yAxis * -2e4
 					RunService.RenderStepped:Wait()
-					humanoidRootPart.AssemblyLinearVelocity = oldVel
+					if humanoidRootPart and humanoidRootPart.Parent then
+						humanoidRootPart.AssemblyLinearVelocity = oldVel
+					end
 				end
 			end,
 		},
@@ -2436,6 +2499,11 @@ local Plugin = {
 			["Aliases"] = {"uncorpsedel"},
 			["Function"] = function(args, speaker)
 				corpseDeleteEnabled = false
+				if corpseDeleteCharConn then
+					corpseDeleteCharConn:Disconnect()
+					corpseDeleteCharConn = nil
+				end
+				toast("Corpse Delete", "Disabled")
 			end,
 		},
 
@@ -2444,23 +2512,27 @@ local Plugin = {
 			["Description"] = "Bruteforces anti-fling",
 			["Aliases"] = {"baf"},
 			["Function"] = function(args, speaker)
+				for _, c in ipairs(bruteForceConns) do
+					c:Disconnect()
+				end
+				table.clear(bruteForceConns)
 				local character = speaker.Character or speaker.CharacterAdded:Wait()
 				local humanoid = character:WaitForChild("Humanoid")
 				local head = character:WaitForChild("Head")
 				lastPos = nil
-				speaker.CharacterAdded:Connect(function(char)
+				table.insert(bruteForceConns, speaker.CharacterAdded:Connect(function(char)
 					character = char
 					humanoid = character:WaitForChild("Humanoid")
 					head = character:WaitForChild("Head")
 					lastPos = nil
-				end)
+				end))
 				bruteForceAntiFlingEnabled = true
-				RunService.PreSimulation:Connect(function()
+				table.insert(bruteForceConns, RunService.PreSimulation:Connect(function()
 					if not bruteForceAntiFlingEnabled then return end
 					if not head or not head.Parent then return end
 					lastPos = head.Position * Vector3.new(1, 0, 1)
-				end)
-				RunService.PostSimulation:Connect(function(dt)
+				end))
+				table.insert(bruteForceConns, RunService.PostSimulation:Connect(function(dt)
 					if not bruteForceAntiFlingEnabled then return end
 					if not head or not head.Parent then return end
 					if not lastPos then return end
@@ -2471,7 +2543,8 @@ local Plugin = {
 						execCmd("rj")
 						speaker:Kick("Brute force anti-fling detected a fling. Rejoining...")
 					end
-				end)
+				end))
+				toast("Brute Force Anti-Fling", "Enabled")
 			end,
 		},
 
@@ -2481,6 +2554,11 @@ local Plugin = {
 			["Aliases"] = {"unbaf"},
 			["Function"] = function(args, speaker)
 				bruteForceAntiFlingEnabled = false
+				for _, c in ipairs(bruteForceConns) do
+					c:Disconnect()
+				end
+				table.clear(bruteForceConns)
+				toast("Brute Force Anti-Fling", "Disabled")
 			end,
 		},
 
@@ -2500,7 +2578,10 @@ local Plugin = {
 				local humanoidRootPart: BasePart = character:WaitForChild("HumanoidRootPart")
 				realCFrame = humanoidRootPart.CFrame
 
-				speaker.CharacterAdded:Connect(function(char)
+				if replicationOffsetCharConn then
+					replicationOffsetCharConn:Disconnect()
+				end
+				replicationOffsetCharConn = speaker.CharacterAdded:Connect(function(char)
 					character = char
 					humanoidRootPart = character:WaitForChild("HumanoidRootPart")
 					realCFrame = humanoidRootPart.CFrame
@@ -2510,11 +2591,13 @@ local Plugin = {
 
 				RunService:BindToRenderStep("ReplicationOffset", 100, function(delta: number)
 					if teleported and humanoidRootPart.Parent then
-						teleportIndex = (teleportIndex % #replicationOffsets) + 1
+						local count = math.max(#replicationOffsets, 1)
+						teleportIndex = (teleportIndex % count) + 1
 						humanoidRootPart.CFrame = realCFrame
 						teleported = false
 					end
 				end)
+				toast("Replication Offset", "Enabled")
 
 				while replicationOffsetEnabled do
 					RunService.Heartbeat:Wait()
@@ -2551,7 +2634,12 @@ local Plugin = {
 			["Aliases"] = {""},
 			["Function"] = function(args, speaker)
 				replicationOffsetEnabled = false
+				if replicationOffsetCharConn then
+					replicationOffsetCharConn:Disconnect()
+					replicationOffsetCharConn = nil
+				end
 				RunService:UnbindFromRenderStep("ReplicationOffset")
+				toast("Replication Offset", "Disabled")
 			end,
 		},
 
@@ -2593,8 +2681,6 @@ local Plugin = {
 					jorkin = true
 					track:AdjustWeight(10)
 					--track.Priority = Enum.AnimationPriority.Action4
-					print(track.WeightCurrent)
-					print(track.Priority)
 				end)
 				tool.Unequipped:Connect(pauseTomfoolery)
 				humanoid.Died:Connect(stopTomfoolery)
@@ -2644,9 +2730,9 @@ local Plugin = {
 				local targetChar = target.Character
 				if not targetChar then notify("Prison Essentials:", "Target has no character") return end
 				local targetHumanoid = targetChar:FindFirstChild("Humanoid")
-				if not targetHumanoid and targetHumanoid.Health > 0 and not targetHumanoid.SeatPart then notify("Prison Essentials:", "Target has no humanoid, isn't sitting or is dead") return end
+				if not targetHumanoid or targetHumanoid.Health <= 0 or not targetHumanoid.SeatPart then notify("Prison Essentials:", "Target has no humanoid, isn't sitting, or is dead.") return end
 				local isCar = targetHumanoid.SeatPart.Name == "VehicleSeat" and targetHumanoid.SeatPart.Parent.Name == "Body"
-				if not isCar then return end
+				if not isCar then notify("Prison Essentials:", "Target is not in a car.") return end
 				local car = targetHumanoid.SeatPart.Parent.Parent
 				local seats = {}
 				for i, v in car.Body:GetChildren() do
@@ -2659,8 +2745,9 @@ local Plugin = {
 					humanoid.Jump = true
 				end
 
-				if #seats < 0 then return end
-				seats[1]:Sit(humanoid)
+				if #seats == 0 then notify("Prison Essentials:", "No free passenger seats in " .. target.Name .. "'s car.") return end
+				replicatesignal(seats[1].RemoteCreateSeatWeld, humanoid)
+				toast("Sit In Car", "Joined " .. target.Name .. "'s car")
 			end,
 		},
 
@@ -2670,27 +2757,28 @@ local Plugin = {
 			["Aliases"] = {"autosteal"},
 			["Function"] = function(args, speaker)
 				autoStealCarEnabled = true
-				workspace.CarContainer.ChildAdded:Connect(function(car)
+				if autoStealConn then
+					autoStealConn:Disconnect()
+				end
+				local carContainer = workspace:FindFirstChild("CarContainer")
+				if not carContainer then
+					notify("Prison Essentials", "CarContainer not found in workspace.")
+					return
+				end
+				autoStealConn = carContainer.ChildAdded:Connect(function(car)
 					if not autoStealCarEnabled then return end
 					local body = car:WaitForChild("Body", 5)
 					if not body then return end
 					local seat = body:WaitForChild("VehicleSeat", 1)
 					if not seat then return end
-					local oldSeatCFrame = seat.CFrame
 
 					local character = speaker.Character
+					if not character then return end
 					local humanoid: Humanoid = character:FindFirstChildOfClass("Humanoid")
 					local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
 					if not humanoid or humanoid.Health <= 0 or humanoid.SeatPart or not humanoidRootPart then return end
 
 					local oldCFrame = humanoidRootPart.CFrame
-
-					--task.spawn(function()
-					--	humanoid.Seated:Wait()
-					--	RunService.Heartbeat:Wait()
-					--	humanoidRootPart.CFrame = oldCFrame
-					--	humanoidRootPart.AssemblyLinearVelocity = Vector3.zero
-					--end)
 
 					replicatesignal(seat.RemoteCreateSeatWeld, humanoid)
 					task.wait(1/60)
@@ -2699,6 +2787,7 @@ local Plugin = {
 					RunService.Heartbeat:Wait()
 					humanoidRootPart.CFrame = oldCFrame
 				end)
+				toast("Auto Steal Car", "Enabled")
 			end,
 		},
 
@@ -2708,6 +2797,11 @@ local Plugin = {
 			["Aliases"] = {"disableautosteal"},
 			["Function"] = function(args, speaker)
 				autoStealCarEnabled = false
+				if autoStealConn then
+					autoStealConn:Disconnect()
+					autoStealConn = nil
+				end
+				toast("Auto Steal Car", "Disabled")
 			end,
 		},
 
@@ -2771,7 +2865,10 @@ local Plugin = {
 				local oldAngularVelocity = humanoidRootPart.AssemblyAngularVelocity
 				local i = 0
 
-				speaker.CharacterAdded:Connect(function(char)
+				if fakeDesyncCharConn then
+					fakeDesyncCharConn:Disconnect()
+				end
+				fakeDesyncCharConn = speaker.CharacterAdded:Connect(function(char)
 					character = char
 					humanoidRootPart = character:WaitForChild("HumanoidRootPart")
 					realCFrame = humanoidRootPart.CFrame
@@ -2786,6 +2883,7 @@ local Plugin = {
 					humanoidRootPart.AssemblyLinearVelocity = oldVel
 					humanoidRootPart.AssemblyAngularVelocity = oldAngularVelocity
 				end)
+				toast("Fake Desync", "Enabled")
 
 
 				while fakeDesyncEnabled do
@@ -2816,9 +2914,14 @@ local Plugin = {
 			["Function"] = function(args, speaker)
 				execCmd("breakvelocity")
 				fakeDesyncEnabled = false
+				if fakeDesyncCharConn then
+					fakeDesyncCharConn:Disconnect()
+					fakeDesyncCharConn = nil
+				end
 				RunService.RenderStepped:Wait()
 				task.wait()
 				RunService:UnbindFromRenderStep("FakeDesync")
+				toast("Fake Desync", "Disabled")
 			end,
 		},
 
@@ -2832,21 +2935,6 @@ local Plugin = {
 
 				local humanoid = character:FindFirstChild("Humanoid")
 				if not humanoid then notify("Prison Essentials:", "Humanoid is missing. Try resetting.") return end
-
-				local players = getPlayer(args[1], speaker)
-				local targetName = players[1]
-				if not targetName then notify("Prison Essentials:", "Could not find a player matching that name.") return end
-				local target = Players:FindFirstChild(targetName)
-				local targetChar = target.Character
-				if not targetChar then notify("Prison Essentials:", "Target has no character") return end
-				local targetHumanoid = targetChar:FindFirstChild("Humanoid")
-				if not targetHumanoid or targetHumanoid.Health <= 0 then notify("Prison Essentials:", "Target has no humanoid or is dead") return end
-				local targetHrp = targetChar:FindFirstChild("HumanoidRootPart")
-				local targetCar = targetHumanoid.SeatPart
-				if targetCar and targetCar:IsDescendantOf(workspace.CarContainer) then
-					execCmd("kick " .. targetName)
-					return
-				end
 
 				--local car = getCar()
 				local _cars = workspace.CarContainer:GetChildren()
@@ -2873,44 +2961,52 @@ local Plugin = {
 					RunService.Heartbeat:Wait()
 					--if not car or not car.Parent then break end
 
-					if simRadius == 0 then
-						execCmd("setsimradius 2048")
-						task.wait(.25)
+					if humanoid.Health > 0 then
+						replicatesignal(localPlayer.Kill)
+						task.wait(.5)
 					end
 
-					replicatesignal(localPlayer.Kill)
-
-					for _, car in cars do
-						local carSeat = car.Body:WaitForChild("VehicleSeat")
-						local wheels = car:WaitForChild("Wheels")
-						if not carSeat then continue end
-						if not wheels then continue end
-
-						--switchIndex = (switchIndex + 1) % switchModulo
-						--if switchIndex == 0 then
-							setPhysicsRootRef(carSeat, targetHrp)
-							carSeat.CFrame = targetHrp.CFrame
-							carSeat.AssemblyLinearVelocity = Vector3.zero
-							carSeat.AssemblyAngularVelocity = Vector3.zero
-
+					local car = cars[1]
+					if not car then notify("Prison Essentials:", "Could not find a car to use for kidnapping.") return end
+					local carSeat = car.Body:WaitForChild("VehicleSeat")
+					local wheels = car:WaitForChild("Wheels")
+					if not carSeat then return end
+					if not wheels then return end
+					local players = getPlayer(args[1], speaker)
+					local multipleTargets = #players > 1
+					if multipleTargets then kickDelay = 1/30 end
+					for i, v in players do
+						local target = Players:FindFirstChild(v)
+						if target == localPlayer then continue end
+						local targetChar = target.Character
+						if not targetChar then notify("Prison Essentials:", "Target has no character") continue end
+						local targetHumanoid = targetChar:FindFirstChild("Humanoid")
+						if not targetHumanoid or targetHumanoid.Health <= 0 then notify("Prison Essentials:", "Target has no humanoid or is dead") continue end
+						local targetHrp = targetChar:FindFirstChild("HumanoidRootPart")
+						local targetCar = targetHumanoid.SeatPart
+						if targetCar and targetCar:IsDescendantOf(workspace.CarContainer) then
+							execCmd("kick " .. v)
+							continue
+						end
+						execCmd("setsimradius 2048")
+						local dt = 0
+						dt += RunService.Heartbeat:Wait()
+						setPhysicsRootRef(carSeat, targetHrp)
+						carSeat.CFrame = targetHrp.CFrame
+						carSeat.AssemblyLinearVelocity = Vector3.zero
+						carSeat.AssemblyAngularVelocity = Vector3.zero
 						for i, v in wheels:GetChildren() do
-							--setPhysicsRootRef(v, targetHrp)
 							v.CFrame = targetHrp.CFrame
 							sethiddenproperty(v, "NetworkIsSleeping", false)
 						end
-						--else
-						--	setPhysicsRootRef(carSeat, nil)
-						--	carSeat.CFrame = character.HumanoidRootPart.CFrame + Vector3.new(0, -10, 0)
-						--end
-						--local dir = (targetHrp.CFrame.Position - carSeat.CFrame.Position).Unit
-						--carSeat.AssemblyLinearVelocity = dir * 100000
-						--sethiddenproperty(carSeat, "NetworkIsSleeping", false)
+						sethiddenproperty(carSeat, "NetworkIsSleeping", false)
+						execCmd("setsimradius 0")
+						dt += RunService.Heartbeat:Wait()
+						task.wait(math.max(kickDelay - dt, 0))
 						if car.Parent --[[and not isNetworkOwner(carSeat)]] then
-							task.delay(localPlayer:GetNetworkPing() + kickDelay, carKick, car)
-							--doing = false
-							break
+							carKick(car)
+							if multipleTargets then task.wait(kickDelay) end
 						end
-						--sethiddenproperty(carSeat, "NetworkOwnershipRule", Enum.NetworkOwnership.OnContact)
 					end
 				--end
 				--if targetChar.Parent then
@@ -2929,6 +3025,9 @@ local Plugin = {
 				if newRadius then
 					simRadius = newRadius
 					sethiddenproperty(localPlayer, "SimulationRadius", newRadius)
+					if setsimulationradius then
+						setsimulationradius(newRadius)
+					end
 					notify("Prison Essentials:", "Simulation radius set to " .. newRadius)
 				end
 			end
